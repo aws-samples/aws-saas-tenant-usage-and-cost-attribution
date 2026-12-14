@@ -24,7 +24,12 @@ class CognitoAuthorizer(IdpAuthorizerAbstractClass):
 
         keys_url = 'https://cognito-idp.{}.amazonaws.com/{}/.well-known/jwks.json'.format(
             region, user_pool_id)
-        with urllib.request.urlopen(keys_url) as f:
+        # A timeout is required here rather than optional. This runs on the authorizer's
+        # request path and the JWKS is fetched on every invocation -- there is no cache --
+        # so without one a slow or unreachable endpoint leaves the socket blocked until the
+        # Lambda itself times out, and API Gateway then returns 500 for every request
+        # instead of a clean deny. urlopen's default is no timeout at all.
+        with urllib.request.urlopen(keys_url, timeout=5) as f:
             response = f.read()
         keys = json.loads(response.decode('utf-8'))['keys']
 
@@ -68,6 +73,11 @@ class CognitoAuthorizer(IdpAuthorizerAbstractClass):
         if claims['aud'] != app_client_id:
             logger.info('Token was not issued for this audience')
             return False
-        # now we can use the claims
-        logger.info(claims)
+        # Do not log the claims. This previously wrote the whole decoded claim set at INFO,
+        # which carries the signed-in user's email address and their Cognito subject, so
+        # every authorized request copied a user identifier into CloudWatch -- retained
+        # there and readable by anyone with log access. Record only that validation
+        # succeeded; the caller already receives the claims it needs as the return value.
+        # app_client_id is not sensitive: it is published in the frontend configuration.
+        logger.info('Token validated for audience %s', app_client_id)
         return claims
